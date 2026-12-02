@@ -1,0 +1,478 @@
+rules_version = '2';
+// Warehouse rules. Anything not matched below is DENIED by default.
+// Permissions are enforced HERE (not only in the UI):
+//  - admin: full access.
+//  - technician: sees only items/movements of his own trades; can add (canAdd)
+//    or withdraw (canRemove) stock only through a ledger movement.
+// Stock changes = one atomic write of (item.qty update + new movement doc).
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function db() { return /databases/$(database)/documents; }
+    function signedIn() { return request.auth != null; }
+    function hasProfile() { return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)); }
+    function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function isActive() { return hasProfile() && me().active == true; }
+    function isAdmin() { return isActive() && me().role == 'admin'; }
+    function isTech() { return isActive() && me().role == 'technician'; }
+    function isStorekeeper() { return isActive() && me().role == 'storekeeper'; }
+    function setupDone() { return exists(/databases/$(database)/documents/config/app); }
+    function myTrades() { return me().trades; }
+
+    function validTrade(t) {
+      return t in ['electrical', 'plumbing', 'carpentry', 'painting', 'hvac', 'welding', 'tiling', 'general'];
+    }
+
+    // ---------- config ----------
+    match /config/app {
+      allow get: if true;
+      allow create: if signedIn() && !setupDone()
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+      allow update, delete: if false;
+    }
+
+    // ---------- usernames (username -> auth email, needed before login) ----------
+    match /usernames/{name} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if (signedIn() && !setupDone() && request.resource.data.uid == request.auth.uid)
+        || isAdmin();
+      allow update, delete: if isAdmin();
+    }
+
+    // ---------- users ----------
+    match /users/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+
+      // First admin bootstrap (once, for yourself).
+      allow create: if signedIn() && request.auth.uid == uid && !setupDone()
+        && request.resource.data.role == 'admin'
+        && request.resource.data.active == true;
+
+      // Admin creates technicians. Fields are validated.
+      allow create: if isAdmin() && request.resource.data.role in ['technician', 'storekeeper']
+        && request.resource.data.trades is list
+        && request.resource.data.canAdd is bool
+        && request.resource.data.canRemove is bool
+        && request.resource.data.active is bool;
+      allow update: if isAdmin() && uid != request.auth.uid;
+      allow delete: if isAdmin() && uid != request.auth.uid;
+    }
+
+    // ---------- items ----------
+    match /items/{itemId} {
+      function itemOk(d) {
+        return d.name is string && d.name.size() > 0 && d.name.size() <= 100
+          && validTrade(d.trade)
+          && d.unit is string && d.unit.size() <= 30
+          && d.qty is int && d.qty >= 0
+          && d.minQty is int && d.minQty >= 0
+          && d.location is string && d.location.size() <= 100
+          && d.images is list && d.images.size() <= 4
+          && (!('unitPrice' in d) || d.unitPrice == null || (d.unitPrice is number && d.unitPrice >= 0))
+          && d.active is bool
+          && (!('thumb' in d) || d.thumb == null || (d.thumb is string && d.thumb.size() < 40000))
+          && (!('kind' in d) || d.kind in ['consumable', 'tool'])
+          && (!('maxWithdraw' in d) || (d.maxWithdraw is int && d.maxWithdraw >= 0));
+      }
+      // A ledger movement for this item is created in the SAME write.
+      function newMovement(d) {
+        return 'lastMovementId' in d
+          && existsAfter(/databases/$(database)/documents/movements/$(d.lastMovementId))
+          && getAfter(/databases/$(database)/documents/movements/$(d.lastMovementId)).data.itemId == itemId
+          && !exists(/databases/$(database)/documents/movements/$(d.lastMovementId));
+      }
+      function qtyChanged() { return request.resource.data.qty != resource.data.qty; }
+      function techReadable() {
+        return isTech() && resource.data.active == true && resource.data.trade in myTrades();
+      }
+
+      allow get, list: if isAdmin() || isStorekeeper() || techReadable();
+
+      allow create: if (isAdmin() || isStorekeeper()) && itemOk(request.resource.data)
+        && (request.resource.data.qty == 0 || newMovement(request.resource.data));
+
+      allow update: if
+        // Admin: edit anything; qty may change only together with a movement.
+        (isAdmin() && itemOk(request.resource.data)
+          && (!qtyChanged() || newMovement(request.resource.data)))
+        ||
+        // Storekeeper: same edits as admin, but cannot archive/restore items
+        // (the active flag must stay untouched).
+        (isStorekeeper() && itemOk(request.resource.data)
+          && request.resource.data.active == resource.data.active
+          && (!qtyChanged() || newMovement(request.resource.data)))
+        ||
+        // Technician: ONLY qty + bookkeeping fields, with a matching movement.
+        (techReadable()
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['qty', 'updatedAt', 'lastMovementId'])
+          && qtyChanged() && request.resource.data.qty >= 0
+          && newMovement(request.resource.data));
+
+      // No hard delete: items are soft-deleted (active=false) so history stays valid.
+      allow delete: if false;
+
+      match /images/{imgId} {
+        function canSeeItem() {
+          return isAdmin() || isStorekeeper() || (isTech()
+            && get(/databases/$(database)/documents/items/$(itemId)).data.active == true
+            && get(/databases/$(database)/documents/items/$(itemId)).data.trade in myTrades());
+        }
+        allow get, list: if canSeeItem();
+        allow create, update, delete: if (isAdmin() || isStorekeeper())
+          && (!('data' in request.resource.data) || (request.resource.data.data is string
+          && request.resource.data.data.size() < 600000));
+      }
+    }
+
+    // ---------- projects ----------
+    // Everyone signed in reads and quick-adds (withdrawal picker); only admin edits.
+    match /projects/{pid} {
+      function projOk(d) {
+        return d.name is string && d.name.size() > 0 && d.name.size() <= 100
+          && d.client is string && d.client.size() <= 100
+          && d.location is string && d.location.size() <= 100
+          && d.status in ['active', 'done'];
+      }
+      allow get, list: if isActive();
+      allow create: if isActive() && projOk(request.resource.data)
+        && request.resource.data.status == 'active';
+      allow update: if isAdmin() && projOk(request.resource.data);
+      allow delete: if false;
+    }
+
+    // ---------- receipts (batch withdrawal receipts) ----------
+    match /receipts/{rid} {
+      function receiptOk(d) {
+        return d.project is string && d.project.size() > 0 && d.project.size() <= 100
+          && d.projectId is string
+          && d.note is string && d.note.size() <= 200
+          && d.byUid == request.auth.uid
+          && d.byName is string
+          && d.items is list && d.items.size() > 0 && d.items.size() <= 100
+          && d.ts == request.time;
+      }
+      allow get, list: if isAdmin() || (isActive() && resource.data.byUid == request.auth.uid);
+      allow create: if isActive() && receiptOk(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    // ---------- custody (عهدة): tools handed to technicians ----------
+    match /custody/{cid} {
+      function custodyOk(d) {
+        return d.keys().hasOnly(['itemId', 'itemName', 'userId', 'userName', 'qty',
+                                 'status', 'condition', 'note', 'givenAt', 'returnedAt'])
+          && d.itemId is string && d.itemName is string
+          && d.userId is string && d.userName is string
+          && d.qty is int && d.qty > 0
+          && d.status == 'open' && d.condition == ''
+          && d.note is string && d.note.size() <= 200
+          && d.givenAt == request.time && d.returnedAt == null;
+      }
+      allow get, list: if isAdmin() || (isActive() && resource.data.userId == request.auth.uid);
+      allow create: if isAdmin() && custodyOk(request.resource.data);
+      // Admin closes custody: سليم returns stock (with a movement), تالف does not.
+      allow update: if isAdmin() && resource.data.status == 'open'
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', 'condition', 'returnedAt'])
+        && request.resource.data.status == 'returned'
+        && request.resource.data.condition in ['سليم', 'تالف']
+        && request.resource.data.returnedAt == request.time;
+      allow delete: if false;
+    }
+
+
+    // ---------- purchase requests (طلبات الشراء) ----------
+    match /purchases/{pid} {
+      function prCreateOk(d) {
+        return d.keys().hasOnly(['itemId', 'itemName', 'trade', 'unit', 'supplier',
+                                 'qty', 'unitPrice', 'status', 'note', 'byUid',
+                                 'byName', 'createdAt', 'orderedAt', 'receivedAt'])
+          && d.itemId is string && d.itemId.size() > 0
+          && d.itemName is string && d.itemName.size() <= 100
+          && d.trade is string && d.unit is string && d.unit.size() <= 20
+          && d.supplier is string && d.supplier.size() <= 80
+          && d.qty is int && d.qty > 0
+          && (d.unitPrice == null || d.unitPrice is number)
+          && d.status == 'requested'
+          && d.note is string && d.note.size() <= 300
+          && d.byUid == request.auth.uid && d.byName is string
+          && d.createdAt == request.time
+          && d.orderedAt == null && d.receivedAt == null;
+      }
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() && prCreateOk(request.resource.data);
+      // requested -> ordered, then ordered -> received (qty/price may be corrected).
+      allow update: if isAdmin() && (
+        (resource.data.status == 'requested'
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['status', 'orderedAt'])
+          && request.resource.data.status == 'ordered'
+          && request.resource.data.orderedAt == request.time)
+        ||
+        (resource.data.status == 'ordered'
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['status', 'receivedAt', 'qty', 'unitPrice', 'note'])
+          && request.resource.data.status == 'received'
+          && request.resource.data.receivedAt == request.time
+          && request.resource.data.qty is int && request.resource.data.qty > 0
+          && (request.resource.data.unitPrice == null
+              || request.resource.data.unitPrice is number)
+          && request.resource.data.note is string
+          && request.resource.data.note.size() <= 300)
+      );
+      allow delete: if false;
+    }
+
+
+
+    // ---------- pending withdrawals (طلبات سحب فوق الحد) ----------
+    match /pendingWithdrawals/{wid} {
+      function pwCreateOk(d) {
+        return d.keys().hasOnly(['itemId', 'itemName', 'trade', 'unit', 'qty',
+                                 'project', 'projectId', 'note', 'byUid', 'byName',
+                                 'ts', 'status', 'decidedBy', 'decidedAt', 'decisionNote'])
+          && d.itemId is string && d.itemId.size() > 0
+          && d.itemName is string && d.trade is string
+          && d.unit is string && d.unit.size() <= 20
+          && d.qty is int && d.qty > 0
+          && d.project is string && d.project.size() > 0 && d.project.size() <= 100
+          && d.projectId is string
+          && d.note is string && d.note.size() <= 300
+          && d.byUid == request.auth.uid && d.byName is string
+          && d.ts == request.time && d.status == 'pending'
+          && d.decidedBy == '' && d.decidedAt == null && d.decisionNote == '';
+      }
+      allow get, list: if isAdmin() || (isActive() && resource.data.byUid == request.auth.uid);
+      allow create: if isActive() && pwCreateOk(request.resource.data);
+      // Admin decides: pending -> approved (withdrawal executes) or rejected.
+      allow update: if isAdmin() && resource.data.status == 'pending'
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', 'decidedBy', 'decidedAt', 'decisionNote'])
+        && request.resource.data.status in ['approved', 'rejected']
+        && request.resource.data.decidedBy == request.auth.uid
+        && request.resource.data.decidedAt == request.time
+        && request.resource.data.decisionNote is string;
+      allow delete: if false;
+    }
+
+    // ---------- audit log (سجل التدقيق): append-only ----------
+    match /auditLogs/{aid} {
+      allow get, list: if isAdmin();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['action', 'targetType', 'targetName',
+                                                 'details', 'byUid', 'byName', 'ts'])
+        && request.resource.data.action is string
+        && request.resource.data.action.size() <= 60
+        && request.resource.data.targetType in ['item', 'user', 'project']
+        && request.resource.data.targetName is string
+        && request.resource.data.targetName.size() <= 120
+        && request.resource.data.details is string
+        && request.resource.data.details.size() <= 500
+        && request.resource.data.byUid == request.auth.uid
+        && request.resource.data.byName is string
+        && request.resource.data.ts == request.time;
+      allow update, delete: if false;
+    }
+
+    // ---------- technician purchase requests (طلبات شراء الفنيين) ----------
+    // PR numbers: counters/purchaseRequests.seq only ever goes up by one, and
+    // a new request must consume exactly that increment (same transaction).
+    match /counters/{cid} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if isActive()
+        && request.resource.data.keys().hasOnly(['seq'])
+        && request.resource.data.seq == 1;
+      allow update: if isActive()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seq'])
+        && request.resource.data.seq == resource.data.seq + 1;
+      allow delete: if false;
+    }
+
+    match /purchaseRequests/{rid} {
+      function reqOk(d) {
+        return d.keys().hasOnly(['seq', 'requestNumber', 'byUid', 'byName',
+                                 'priority', 'note', 'status', 'items',
+                                 'supplier', 'expectedDate', 'decisionNote',
+                                 'createdAt', 'updatedAt'])
+          && d.seq is int && d.seq > 0
+          && d.requestNumber is string && d.requestNumber.size() <= 12
+          && d.byUid is string && d.byName is string && d.byName.size() > 0
+          && d.priority in ['normal', 'urgent']
+          && d.note is string && d.note.size() <= 500
+          && d.status in ['submitted', 'approved', 'ordered', 'delivered',
+                          'received', 'rejected', 'cancelled']
+          && d.items is list && d.items.size() > 0 && d.items.size() <= 20
+          && d.supplier is string && d.supplier.size() <= 100
+          && d.decisionNote is string && d.decisionNote.size() <= 300
+          && (d.expectedDate == null || d.expectedDate is timestamp)
+          && d.createdAt is timestamp
+          && d.updatedAt == request.time;
+      }
+      function isOwner() { return resource.data.byUid == request.auth.uid; }
+
+      allow get, list: if isAdmin() || isStorekeeper()
+        || (isActive() && resource.data.byUid == request.auth.uid);
+
+      // A technician files a request; its seq must consume the counter bump.
+      allow create: if isTech() && reqOk(request.resource.data)
+        && request.resource.data.byUid == request.auth.uid
+        && request.resource.data.status == 'submitted'
+        && request.resource.data.supplier == ''
+        && request.resource.data.decisionNote == ''
+        && request.resource.data.expectedDate == null
+        && request.resource.data.createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/counters/purchaseRequests)
+        && getAfter(/databases/$(database)/documents/counters/purchaseRequests).data.seq == request.resource.data.seq
+        && (!exists(/databases/$(database)/documents/counters/purchaseRequests)
+            || get(/databases/$(database)/documents/counters/purchaseRequests).data.seq == request.resource.data.seq - 1);
+
+      // Owner: edit the content or cancel, only while still submitted.
+      function ownerEdit() {
+        return isTech() && isOwner()
+          && resource.data.status == 'submitted'
+          && reqOk(request.resource.data)
+          && request.resource.data.status in ['submitted', 'cancelled']
+          && request.resource.data.seq == resource.data.seq
+          && request.resource.data.requestNumber == resource.data.requestNumber
+          && request.resource.data.byUid == resource.data.byUid
+          && request.resource.data.byName == resource.data.byName
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.supplier == resource.data.supplier
+          && request.resource.data.expectedDate == resource.data.expectedDate
+          && request.resource.data.decisionNote == resource.data.decisionNote;
+      }
+      // Admin/storekeeper: review and follow the supply chain states.
+      function mgrTransition() {
+        return (isAdmin() || isStorekeeper())
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['status', 'supplier', 'expectedDate', 'decisionNote', 'updatedAt'])
+          && request.resource.data.updatedAt == request.time
+          && ((resource.data.status == 'submitted'
+               && request.resource.data.status == 'approved')
+           || (resource.data.status == 'submitted'
+               && request.resource.data.status == 'rejected'
+               && request.resource.data.decisionNote.size() > 0)
+           || (resource.data.status == 'approved'
+               && request.resource.data.status == 'ordered'
+               && request.resource.data.supplier.size() > 0
+               && request.resource.data.expectedDate is timestamp)
+           || (resource.data.status == 'ordered'
+               && request.resource.data.status == 'delivered'));
+      }
+      // Owner confirms he received the delivered goods.
+      function receiveOk() {
+        return isTech() && isOwner()
+          && resource.data.status == 'delivered'
+          && request.resource.data.status == 'received'
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['status', 'updatedAt'])
+          && request.resource.data.updatedAt == request.time;
+      }
+      allow update: if ownerEdit() || mgrTransition() || receiveOk();
+      allow delete: if false;
+
+      // Append-only status trail; the parent must land on the same status.
+      match /history/{hid} {
+        allow get, list: if isAdmin() || isStorekeeper()
+          || (isActive()
+              && get(/databases/$(database)/documents/purchaseRequests/$(rid)).data.byUid == request.auth.uid);
+        allow create: if isActive()
+          && request.resource.data.keys().hasOnly(['status', 'byUid', 'byName', 'note', 'at'])
+          && request.resource.data.status in ['submitted', 'approved', 'ordered',
+                                              'delivered', 'received', 'rejected', 'cancelled']
+          && request.resource.data.byUid == request.auth.uid
+          && request.resource.data.byName is string
+          && request.resource.data.note is string && request.resource.data.note.size() <= 300
+          && request.resource.data.at == request.time
+          && getAfter(/databases/$(database)/documents/purchaseRequests/$(rid)).data.status == request.resource.data.status;
+        allow update, delete: if false;
+      }
+
+      // Item photos: base64 like inventory images, size guarded, owner
+      // manages them only while the request is still submitted.
+      match /images/{imgId} {
+        allow get, list: if isAdmin() || isStorekeeper()
+          || (isActive()
+              && get(/databases/$(database)/documents/purchaseRequests/$(rid)).data.byUid == request.auth.uid);
+        allow create, delete: if isActive()
+          && get(/databases/$(database)/documents/purchaseRequests/$(rid)).data.byUid == request.auth.uid
+          && get(/databases/$(database)/documents/purchaseRequests/$(rid)).data.status == 'submitted'
+          && (!('data' in request.resource.data)
+              || (request.resource.data.data is string
+                  && request.resource.data.data.size() < 600000));
+        allow update: if false;
+      }
+    }
+
+    // ---------- movements: immutable ledger ----------
+    match /movements/{mid} {
+      function itemPath(d) { return /databases/$(database)/documents/items/$(d.itemId); }
+
+      function typeAllowed(d, it) {
+        return (d.type == 'adjust' && isAdmin())
+          || (d.type == 'in' && (isAdmin() || isStorekeeper() || me().canAdd == true))
+          || (d.type == 'out' && (isAdmin() || isStorekeeper() || me().canRemove == true));
+      }
+      function mathOk(d) {
+        return (d.type == 'in' && d.after == d.before + d.qty)
+          || (d.type == 'out' && d.after == d.before - d.qty && d.after >= 0)
+          || (d.type == 'adjust' && (d.after == d.before + d.qty || d.after == d.before - d.qty) && d.after >= 0);
+      }
+
+      allow get, list: if isAdmin() || isStorekeeper() || (isTech() && resource.data.trade in myTrades());
+
+      allow create: if isActive()
+        && request.resource.data.keys().hasOnly(
+             ['itemId', 'itemName', 'trade', 'type', 'qty', 'before', 'after', 'project', 'projectId', 'unitPrice', 'receiptId', 'note', 'byUid', 'byName', 'ts'])
+        && request.resource.data.type in ['in', 'out', 'adjust']
+        && request.resource.data.qty is int && request.resource.data.qty > 0
+        && request.resource.data.before is int && request.resource.data.after is int
+        && request.resource.data.project is string && request.resource.data.project.size() <= 100
+        && (request.resource.data.type != 'out' || request.resource.data.project.size() > 0)
+        && request.resource.data.note is string && request.resource.data.note.size() <= 300
+        && request.resource.data.byUid == request.auth.uid
+        && request.resource.data.ts == request.time
+        && typeAllowed(request.resource.data, null)
+        && mathOk(request.resource.data)
+        // Item side: qty after == movement.after, linked back, same name/trade.
+        && getAfter(itemPath(request.resource.data)).data.qty == request.resource.data.after
+        && getAfter(itemPath(request.resource.data)).data.lastMovementId == mid
+        && getAfter(itemPath(request.resource.data)).data.trade == request.resource.data.trade
+        && getAfter(itemPath(request.resource.data)).data.name == request.resource.data.itemName
+        && request.resource.data.before == (exists(itemPath(request.resource.data))
+             ? get(itemPath(request.resource.data)).data.qty : 0)
+        && (isAdmin() || isStorekeeper() || request.resource.data.trade in myTrades());
+
+      // Ledger is append-only.
+      allow update, delete: if false;
+    }
+
+    // ---------- notifications (in-app; toUid personal or toRole broadcast) ----------
+    match /notifications/{nid} {
+      allow read: if isActive() && (resource.data.toUid == request.auth.uid
+        || (resource.data.toRole == 'manager' && (isAdmin() || isStorekeeper())));
+      allow create: if isActive()
+        && request.resource.data.keys().hasOnly(['toUid','toRole','title','body','refId','readBy','createdAt'])
+        && request.resource.data.toUid is string
+        && request.resource.data.toRole in ['', 'manager']
+        && request.resource.data.title is string && request.resource.data.title.size() <= 120
+        && request.resource.data.body is string && request.resource.data.body.size() <= 400
+        && request.resource.data.refId is string
+        && request.resource.data.readBy == []
+        && request.resource.data.createdAt == request.time;
+      // Read receipt only: the recipient appends exactly his own uid.
+      allow update: if isActive()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy'])
+        && request.resource.data.readBy.hasAll(resource.data.readBy)
+        && request.resource.data.readBy.size() == resource.data.readBy.size() + 1
+        && request.auth.uid in request.resource.data.readBy
+        && (resource.data.toUid == request.auth.uid
+          || (resource.data.toRole == 'manager' && (isAdmin() || isStorekeeper())));
+      allow delete: if false;
+    }
+  }
+}

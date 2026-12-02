@@ -1,0 +1,7 @@
+rules_version = '2';
+// Phase 1: storage locked. Item image rules arrive with the inventory phase.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} { allow read, write: if false; }
+  }
+}
