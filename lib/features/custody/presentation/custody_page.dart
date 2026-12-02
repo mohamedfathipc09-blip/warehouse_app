@@ -123,7 +123,7 @@ class CustodyPage extends ConsumerWidget {
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
               initialValue: techId,
-              decoration: const InputDecoration(labelText: 'الفني'),
+              decoration: const InputDecoration(labelText: 'المستخدم'),
               items: [
                 for (final t in techs)
                   DropdownMenuItem(value: t.uid, child: Text(t.name)),
