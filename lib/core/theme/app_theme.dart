@@ -10,7 +10,7 @@ class AppColors {
   static const navy = Color(0xFF1F2147);
   static const teal = Color(0xFF3F8F86);
   static const tealDark = Color(0xFF2E7168);
-  static const mint = Color(0xFF7FD1C8);
+  static const mint = Color(0xFF5EEAD4);
 
   // Light surfaces
   static const lightBg = Color(0xFFF4F5F8);
@@ -19,18 +19,18 @@ class AppColors {
   static const lightText = Color(0xFF1B1D36);
   static const lightMuted = Color(0xFF5B6075);
 
-  // Dark surfaces
-  static const darkBg = Color(0xFF12142B);
-  static const darkCard = Color(0xFF1C1F3D);
-  static const darkBorder = Color(0xFF3A3E63);
-  static const darkText = Color(0xFFEDEEF6);
-  static const darkMuted = Color(0xFFA9ADC6);
+  // Dark surfaces (Modern Charcoal)
+  static const darkBg = Color(0xFF0D1117);
+  static const darkCard = Color(0xFF161B22);
+  static const darkBorder = Color(0xFF30363D);
+  static const darkText = Color(0xFFF0F6FC);
+  static const darkMuted = Color(0xFF8B949E);
 
-  // Stock status (checked for contrast on white and on the dark card)
-  static const ok = Color(0xFF1F8A4C);
-  static const low = Color(0xFFC96A00);
-  static const out = Color(0xFFC83232);
-  static const info = Color(0xFF2F6FB5);
+  // Stock status (high contrast on both light and charcoal dark)
+  static const ok = Color(0xFF22A06B);
+  static const low = Color(0xFFE67E22);
+  static const out = Color(0xFFE5484D);
+  static const info = Color(0xFF3B82F6);
 
   // Misc
   static const scrim = Color(0x99000000);
@@ -79,21 +79,27 @@ class AppTheme {
       brightness: b,
     ).copyWith(
       primary: primary,
-      onPrimary: dark ? AppColors.navy : Colors.white,
-      primaryContainer: dark ? const Color(0xFF244E4A) : const Color(0xFFD5EBE8),
-      onPrimaryContainer: dark ? AppColors.darkText : AppColors.tealDark,
+      onPrimary: dark ? AppColors.darkBg : Colors.white,
+      primaryContainer:
+          dark ? const Color(0xFF153A36) : const Color(0xFFD5EBE8),
+      onPrimaryContainer: dark ? AppColors.mint : AppColors.tealDark,
       secondary: AppColors.teal,
+      secondaryContainer:
+          dark ? const Color(0xFF1B3A37) : const Color(0xFFD5EBE8),
+      onSecondaryContainer: dark ? AppColors.mint : AppColors.tealDark,
       surface: card,
       onSurface: text,
       onSurfaceVariant: muted,
       surfaceContainerLowest: bg,
       surfaceContainerLow: card,
       surfaceContainer: card,
-      surfaceContainerHigh: dark ? const Color(0xFF252950) : const Color(0xFFEDEFF4),
-      surfaceContainerHighest: dark ? const Color(0xFF2C3059) : const Color(0xFFE6E9F0),
+      surfaceContainerHigh:
+          dark ? const Color(0xFF21262D) : const Color(0xFFEDEFF4),
+      surfaceContainerHighest:
+          dark ? const Color(0xFF2B313A) : const Color(0xFFE6E9F0),
       outline: muted,
       outlineVariant: border,
-      error: dark ? const Color(0xFFFF8A80) : AppColors.out,
+      error: dark ? const Color(0xFFFF6B6B) : AppColors.out,
     );
 
     final base = ThemeData(
@@ -113,11 +119,14 @@ class AppTheme {
       textTheme: textTheme,
       primaryTextTheme: textTheme,
       appBarTheme: AppBarTheme(
-        backgroundColor: AppColors.navy,
+        backgroundColor: dark ? AppColors.darkCard : AppColors.navy,
         foregroundColor: Colors.white,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0,
+        shape: dark
+            ? const Border(bottom: BorderSide(color: AppColors.darkBorder))
+            : null,
         titleTextStyle: textTheme.titleLarge
             ?.copyWith(color: Colors.white, fontWeight: FontWeight.w700),
         iconTheme: const IconThemeData(color: Colors.white),
@@ -138,7 +147,8 @@ class AppTheme {
         fillColor: dark ? AppColors.darkCard : const Color(0xFFFAFBFD),
         hintStyle: TextStyle(color: muted),
         labelStyle: TextStyle(color: muted),
-        floatingLabelStyle: TextStyle(color: focus, fontWeight: FontWeight.w600),
+        floatingLabelStyle:
+            TextStyle(color: focus, fontWeight: FontWeight.w600),
         prefixIconColor: muted,
         suffixIconColor: muted,
         contentPadding:
@@ -224,7 +234,7 @@ class AppTheme {
           color: card, surfaceTintColor: Colors.transparent),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
-        backgroundColor: AppColors.navy,
+        backgroundColor: dark ? const Color(0xFF21262D) : AppColors.navy,
         contentTextStyle: textTheme.bodyMedium?.copyWith(color: Colors.white),
       ),
     );

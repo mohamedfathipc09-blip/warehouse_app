@@ -62,7 +62,7 @@ Future<void> saveReceiptPdf(ReceiptData r) async {
       row('رقم الإيصال', r.receiptId),
       row('التاريخ', '${r.ts.year}/${r.ts.month.toString().padLeft(2, '0')}/${r.ts.day.toString().padLeft(2, '0')}  ${r.ts.hour.toString().padLeft(2, '0')}:${r.ts.minute.toString().padLeft(2, '0')}'),
       row('المشروع', r.project),
-      row('الفني', r.byName),
+      row('المستخدم', r.byName),
       if (r.note.isNotEmpty) row('ملاحظة', r.note),
       pw.SizedBox(height: 10),
       pw.TableHelper.fromTextArray(
