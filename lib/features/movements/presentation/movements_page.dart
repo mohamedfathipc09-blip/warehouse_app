@@ -47,7 +47,7 @@ class _MovementTableHeader extends StatelessWidget {
         Expanded(flex: 3, child: Text('الصنف', style: s)),
         Expanded(flex: 2, child: Text('النوع', style: s)),
         Expanded(flex: 1, child: Text('الكمية', style: s)),
-        Expanded(flex: 2, child: Text('الفني', style: s)),
+        Expanded(flex: 2, child: Text('المستخدم', style: s)),
         Expanded(flex: 2, child: Text('المشروع', style: s)),
         Expanded(flex: 2, child: Text('التاريخ', style: s)),
       ]),
