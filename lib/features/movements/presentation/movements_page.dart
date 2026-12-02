@@ -13,7 +13,7 @@ import '../../inventory/presentation/inventory_providers.dart';
 
 ExportTable movementsTable(String title, List<Movement> list) => ExportTable(
       title,
-      const ['التاريخ', 'الصنف', 'المهنة', 'النوع', 'الكمية', 'قبل', 'بعد', 'الفني', 'المشروع', 'ملاحظة'],
+      const ['التاريخ', 'الصنف', 'المهنة', 'النوع', 'الكمية', 'قبل', 'بعد', 'المستخدم', 'المشروع', 'ملاحظة'],
       [
         for (final m in list)
           [

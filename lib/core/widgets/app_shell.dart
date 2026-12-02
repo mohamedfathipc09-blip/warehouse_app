@@ -39,11 +39,113 @@ const _dests = [
   _Dest('/accounts', 'الحسابات', Icons.group_outlined, adminOnly: true),
 ];
 
-/// App frame: side rail on wide screens, bottom bar on phones.
+/// App frame: side rail on wide screens, compact bottom bar + more sheet on phones.
 class AppShell extends ConsumerWidget {
   const AppShell({super.key, required this.location, required this.child});
   final String location;
   final Widget child;
+
+  void _openMoreSheet(
+    BuildContext context,
+    List<_Dest> overflowDests,
+    String currentLocation,
+  ) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        final cs = Theme.of(sheetContext).colorScheme;
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.72,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                  child: Text(
+                    'باقي الأقسام',
+                    style: Theme.of(sheetContext)
+                        .textTheme
+                        .titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                const Divider(height: 1),
+                Flexible(
+                  child: GridView.builder(
+                    padding: const EdgeInsets.all(12),
+                    shrinkWrap: true,
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 3,
+                      mainAxisSpacing: 10,
+                      crossAxisSpacing: 10,
+                      childAspectRatio: 1.05,
+                    ),
+                    itemCount: overflowDests.length,
+                    itemBuilder: (_, i) {
+                      final d = overflowDests[i];
+                      final selected = currentLocation.startsWith(d.path);
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () {
+                          Navigator.of(sheetContext).pop();
+                          context.go(d.path);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: selected
+                                ? cs.secondaryContainer
+                                : cs.surfaceContainerHighest.withAlpha(90),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                d.icon,
+                                size: 24,
+                                color: selected
+                                    ? cs.onSecondaryContainer
+                                    : cs.onSurfaceVariant,
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                d.label,
+                                textAlign: TextAlign.center,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: selected
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                  color: selected
+                                      ? cs.onSecondaryContainer
+                                      : cs.onSurface,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -53,7 +155,6 @@ class AppShell extends ConsumerWidget {
     final offline = ref.watch(offlineProvider).value ?? false;
     final dests = _dests.where((d) {
       if (d.adminOnly) {
-        // Storekeeper gets reports and purchase requests; the rest stays admin.
         return user.isAdmin ||
             (user.isStorekeeper &&
                 (d.path == '/reports' || d.path == '/requests'));
@@ -61,9 +162,22 @@ class AppShell extends ConsumerWidget {
       if (d.techOnly) return !user.isAdmin && !user.isStorekeeper;
       return true;
     }).toList();
+
     var index = dests.indexWhere((d) => location.startsWith(d.path));
     if (index < 0) index = 0;
     final wide = MediaQuery.sizeOf(context).width >= 800;
+
+    const maxPrimaryTabs = 4;
+    final hasOverflow = dests.length > maxPrimaryTabs;
+    final primaryDests =
+        hasOverflow ? dests.take(maxPrimaryTabs).toList() : dests;
+    final overflowDests =
+        hasOverflow ? dests.skip(maxPrimaryTabs).toList() : const <_Dest>[];
+
+    final moreSelected = hasOverflow && index >= maxPrimaryTabs;
+    final navSelectedIndex = moreSelected
+        ? primaryDests.length
+        : (index < primaryDests.length ? index : 0);
 
     final appBarFg =
         Theme.of(context).appBarTheme.foregroundColor ?? Colors.white;
@@ -144,11 +258,23 @@ class AppShell extends ConsumerWidget {
       bottomNavigationBar: wide
           ? null
           : NavigationBar(
-              selectedIndex: index,
-              onDestinationSelected: (i) => context.go(dests[i].path),
+              selectedIndex: navSelectedIndex,
+              labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+              onDestinationSelected: (i) {
+                if (hasOverflow && i == primaryDests.length) {
+                  _openMoreSheet(context, overflowDests, location);
+                  return;
+                }
+                context.go(primaryDests[i].path);
+              },
               destinations: [
-                for (final d in dests)
+                for (final d in primaryDests)
                   NavigationDestination(icon: Icon(d.icon), label: d.label),
+                if (hasOverflow)
+                  NavigationDestination(
+                    icon: Icon(moreSelected ? Icons.menu_open : Icons.more_horiz),
+                    label: 'المزيد',
+                  ),
               ],
             ),
     );
